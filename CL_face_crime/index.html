@@ -9,7 +9,7 @@
   <script src="https://unpkg.com/@jspsych/plugin-html-slider-response@1"></script>
   <script src="https://unpkg.com/@jspsych/plugin-html-button-response@1.2.0"></script>
   <script src="https://unpkg.com/@jspsych/plugin-html-keyboard-response@1.1.3"></script>
-  <script src="https://unpkg.com/@jspsych-contrib/plugin-pipe"></script>
+  <script src="https://unpkg.com/@jspsych-contrib/plugin-pipe@0.4.0"></script>
   <link rel="stylesheet" href="https://unpkg.com/jspsych@7.3.4/css/jspsych.css">
   <script src="face_files.js"></script>   <!-- defines FACE_FILES; created by make_face_list.py -->
   <style>
@@ -24,8 +24,8 @@
 // <settings>
 // ======================= SETTINGS =======================
 const USE_PLACEHOLDER_FACES = false;     // true: grey dummy faces (for testing). false: use FACE_FILES
-const SAVE_TO_PIPE          = false;    // true: save CSV to DataPipe at the end
-const PIPE_EXPERIMENT_ID    = "YOUR_DATAPIPE_ID";
+const SAVE_TO_PIPE          = true;    // true: save CSV to DataPipe at the end
+const PIPE_EXPERIMENT_ID    = "zHPML1k0uOKf";
  
 const N_FACES          = 30;
 const N_POSITIVE       = 4;     // most positively rated faces -> learning phase
@@ -148,8 +148,6 @@ faces.forEach(f => { srcById[f.id] = f.src; });
 const jsPsych = initJsPsych({
   on_finish: () => { if (!SAVE_TO_PIPE) jsPsych.data.displayData("csv"); }
 });
-const subject_id = jsPsych.randomization.randomID(10);
-jsPsych.data.addProperties({ subject_id: subject_id });
  
 let design = null;   // filled after the first rating phase
 let learnIdx = 0;    // index of the current learning trial
@@ -177,7 +175,7 @@ const instr_learning = {
     "<h3>Teil 2</h3><p>Sie werden nun einige der Gesichter erneut sehen.</p>" +
     "<p>Es geht nun darum, herauszufinden, welche Person eine Straftat begangen hat. Geben Sie bitte für jedes Gesicht an, ob Sie glauben, dass die Person <b>eine Straftat begangen hat</b> (Ja / Nein). " +
     "Anschließend werden Sie sehen, was die Person tatsächlich getan hat.</p>" +
-    "<p>Versuchen Sie zu lernen, wer Strattäter ist und wer nicht.</p>"
+    "<p>Versuchen Sie zu lernen, wer Straftäter ist und wer nicht.</p>"
   ],
   show_clickable_nav: true,
   button_label_next: "Start",
@@ -211,7 +209,7 @@ function ratingBlock(phase) {
                       faceImg(jsPsych.timelineVariable("src")),
       min: -10, max: 10, step: 1, slider_start: 0,
       slider_width: 600,
-      require_movement: true,
+      require_movement: false,
       labels: ["-10<br>sehr unattraktiv", "0<br>neutral", "+10<br>sehr attraktiv"],
       button_label: "Weiter",
       data: { phase: phase, face_id: jsPsych.timelineVariable("id") },
@@ -245,6 +243,7 @@ const learn_predict = {
     data.crime            = t.crime || "none";              // type of crime shown in the feedback
     data.predicted_crime  = data.response === 0 ? 1 : 0;    // button 0 = "Yes"
     data.pre_rating       = t.pre_rating;
+    data.correct = (data.predicted_crime === t.outcome) ? 1 : 0;
   }
 };
  
@@ -275,20 +274,91 @@ const learning_phase = {
   repetitions: (N_POSITIVE + N_NEUTRAL) * TRIALS_PER_FACE
 };
  
-// ---------- Saving and end ----------
-const save_data = {
-  type: jsPsychPipe,
-  action: "save",
-  experiment_id: PIPE_EXPERIMENT_ID,
-  filename: subject_id + ".csv",
-  data_string: () => jsPsych.data.get().csv()
+
+// ---------- Contingency memory test (phase 4) ----------
+// all faces of the learning phase, once each, in random order: "Straftäter" or not?
+let testOrder = [];   // filled in instr_test.on_start
+let testIdx   = 0;    // index of the current test trial
+
+const instr_test = {
+  type: jsPsychInstructions,
+  pages: [
+    "<h3>Teil 4</h3><p>Sie werden nun noch einmal alle Gesichter aus Teil 2 sehen.</p>" +
+    "<p>Bitte geben Sie für jedes Gesicht an, ob Sie die Person für einen <b>Straftäter</b> halten oder nicht. " +
+    "Nutzen Sie dafür Ihr Wissen aus dem bisherigen Verlauf der Studie.</p>"
+  ],
+  show_clickable_nav: true,
+  button_label_next: "Start",
+  on_start: () => {
+    testOrder = jsPsych.randomization.shuffle(design.faces.slice());
+    testIdx = 0;
+  }
 };
+
+const memory_test_trial = {
+  type: jsPsychHtmlButtonResponse,
+  stimulus: () => '<p class="question">Halten Sie diese Person für einen Straftäter?</p>' +
+                  faceImg(srcById[testOrder[testIdx].face_id]),
+  choices: ["Straftäter", "Kein Straftäter"],
+  data: { phase: "memory_test" },
+  on_finish: data => {
+    const f = testOrder[testIdx];
+    data.test_trial       = testIdx + 1;
+    data.face_id          = f.face_id;
+    data.valence          = f.valence;
+    data.contingency      = f.contingency;                  // P(crime | face) during learning
+    data.condition        = f.valence + "_" + f.contingency;
+    data.pre_rating       = f.pre_rating;
+    data.judged_offender  = data.response === 0 ? 1 : 0;    // button 0 = "Straftäter"
+    testIdx++;
+  }
+};
+
+const memory_test = {
+  timeline: [memory_test_trial, iti],
+  repetitions: N_POSITIVE + N_NEUTRAL
+};
+
+// ---------- Add Data / Saving ----------
+const sona_id = jsPsych.data.urlVariables().sona_id;   // undefined if not from SONA
+const site    = jsPsych.data.urlVariables().site;
+const SONA_SITES = {
+  hmu:   { host: 'hmu.sona-systems.com',   experiment_id: '460',   credit_token: 'de014d7867294686ac6b50a89dc97d10' }, // HMU: de014d7867294686ac6b50a89dc97d10
+  msb: { host: 'msberlin.sona-systems.com',   experiment_id: '2082',   credit_token: '17b10f5dc8a04c0e8929982636e393c7' } // MCB: https://msberlin.sona-systems.com/webstudy_credit.aspx?experiment_id=2082&credit_token=17b10f5dc8a04c0e8929982636e393c7&survey_code=XXXX
+};
+
+const subject_id = jsPsych.randomization.randomID(10);
+const filename = `${subject_id}.csv`;
+jsPsych.data.addProperties({ 
+  subject_id: subject_id,
+  sona_id: sona_id, 
+  sona_site: site,
+  start_time: new Date().toISOString(),   // UTC, e.g. 2026-11-06T07:28:00.000Z
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone   // e.g. Europe/Berlin
+});
+
+const save_data = {
+    type: jsPsychPipe,
+    action: "save",
+    experiment_id: PIPE_EXPERIMENT_ID,
+    filename: filename,
+    data_string: ()=>jsPsych.data.get().csv()
+};
+
  
 const end_screen = {
-  type: jsPsychHtmlKeyboardResponse,
-  stimulus: "<h3>Vielen Dank!</h3><p>Die Studie ist nun zu Ende. Drücken Sie eine beliebige Taste.</p>"
+  type: jsPsychHtmlButtonResponse,
+  stimulus: "<h3>Vielen Dank!</h3><p>Die Studie ist nun zu Ende. Klicken Sie auf den Button.</p>",
+  choices: ['Beenden / SONA Credits erhalten'],
+  on_finish: () => {
+    const s = SONA_SITES[site];
+    if (sona_id && s) {
+      window.location.href =
+        `https://${s.host}/webstudy_credit.aspx?experiment_id=${s.experiment_id}&credit_token=${s.credit_token}&survey_code=${sona_id}`;
+    }
+  }
 };
- 
+
 // ---------- Timeline ----------
 const timeline = [];
 if (!USE_PLACEHOLDER_FACES) {
@@ -300,7 +370,9 @@ timeline.push(
   instr_learning,
   learning_phase,
   instr_post,
-  ratingBlock("rating_post")
+  ratingBlock("rating_post"),
+  instr_test,
+  memory_test
 );
 if (SAVE_TO_PIPE) timeline.push(save_data);
 timeline.push(end_screen);
